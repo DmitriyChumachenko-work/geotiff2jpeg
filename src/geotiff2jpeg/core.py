@@ -17,10 +17,18 @@ from rasterio.warp import calculate_default_transform, reproject
 warnings.filterwarnings("ignore", category=NotGeoreferencedWarning)  # JPEG is georeferenced by the side-car files
 
 
-def stretch(band: np.ndarray, nodata=None, low: float = 2, high: float = 98) -> np.ndarray:
-    """Percentile stretch of one band to uint8; nodata pixels become 0."""
+def stretch(band: np.ndarray, nodata=None, low: float = 2, high: float = 98,
+            valid: np.ndarray | None = None) -> np.ndarray:
+    """Percentile stretch of one band to uint8; nodata or masked pixels become 0.
+
+    ``band`` may be a masked array (internal mask, alpha band); ``valid`` is an extra mask.
+    """
+    if np.ma.isMaskedArray(band):
+        mask = np.ma.getmaskarray(band)
+        band = band.filled(0)
+        valid = ~mask if valid is None else (valid & ~mask)
     band = band.astype(np.float64)
-    valid = np.isfinite(band)
+    valid = np.isfinite(band) if valid is None else (valid & np.isfinite(band))
     if nodata is not None:
         valid &= band != nodata
     out = np.zeros(band.shape, dtype=np.uint8)
@@ -44,8 +52,11 @@ def _pick_bands(src, bands) -> list[int]:
 
 
 def _read_rgb(src, bands, scale: float):
+    if not scale > 0:
+        raise ValueError(f"scale must be above 0, got {scale}")
     h, w = max(1, int(src.height * scale)), max(1, int(src.width * scale))
-    data = src.read(bands, out_shape=(len(bands), h, w), resampling=Resampling.average)
+    data = src.read(bands, out_shape=(len(bands), h, w), resampling=Resampling.average,
+                    masked=True)  # honours nodata, an internal mask or an alpha band
     t, sx, sy = src.transform, src.width / w, src.height / h
     transform = Affine(t.a * sx, t.b * sy, t.c, t.d * sx, t.e * sy, t.f)
     return data, transform
@@ -99,12 +110,16 @@ def to_kmz(src_path, out_path, bands=(1, 2, 3), max_size: int = 2048,
         k = min(1.0, max_size / max(w, h))
         w2, h2 = max(1, int(w * k)), max(1, int(h * k))
         dst_t = Affine(dst_t.a * w / w2, 0, dst_t.c, 0, dst_t.e * h / h2, dst_t.f)
+        valid = np.zeros((h2, w2), dtype=np.uint8)
+        reproject(src.dataset_mask(), valid, src_transform=src.transform, src_crs=src.crs,
+                  dst_transform=dst_t, dst_crs="EPSG:4326", resampling=Resampling.nearest)
+        valid = valid > 0
         rgb = []
         for b in bands:
             arr = np.zeros((h2, w2), dtype=np.float64)
             reproject(rasterio.band(src, b), arr, dst_transform=dst_t, dst_crs="EPSG:4326",
                       resampling=Resampling.bilinear, dst_nodata=0, src_nodata=src.nodata)
-            rgb.append(stretch(arr, 0, low, high))
+            rgb.append(stretch(arr, None, low, high, valid=valid))
         if len(rgb) == 1:
             rgb *= 3
     tmp = out_path.with_suffix(".overlay.jpg")

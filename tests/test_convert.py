@@ -105,3 +105,30 @@ def test_cli_keeps_files_with_the_same_name_and_goes_on_after_an_error(tmp_path,
     code = main([str(tmp_path / "in1"), str(tmp_path / "in2"), "-o", str(tmp_path / "out"), "--kmz"])
     assert code == 1 and "t.tif" in capsys.readouterr().err
     assert {p.stem for p in (tmp_path / "out").glob("*.kmz")} == {"in1_s", "in2_s"}
+
+
+def test_internal_mask_is_respected(tmp_path):
+    path = tmp_path / "masked.tif"
+    data = np.full((3, 40, 60), 100, dtype="uint16")
+    data[:, :, 30:] = 60000  # garbage under the mask
+    data[:, 20:, :30] = 300
+    with rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True):
+        with rasterio.open(path, "w", driver="GTiff", width=60, height=40, count=3, dtype="uint16",
+                           crs="EPSG:32642", transform=from_origin(600000, 5670000, 10, 10)) as dst:
+            dst.write(data)
+            m = np.full((40, 60), 255, dtype="uint8")
+            m[:, 30:] = 0
+            dst.write_mask(m)
+    out = to_jpeg(path, tmp_path / "m")
+    with rasterio.open(out) as j:
+        img = j.read(1).astype(int)
+    assert img[:, 35:].max() <= 5           # masked half is black, not white
+    assert img[25:, 5:25].mean() > 200      # the bright valid part keeps its contrast
+    kmz = to_kmz(path, tmp_path / "m")
+    assert kmz.exists()
+
+
+@pytest.mark.parametrize("scale", [0, -1])
+def test_bad_scale_is_refused(tif, tmp_path, scale):
+    with pytest.raises(ValueError, match="scale"):
+        to_jpeg(tif, tmp_path / "s", scale=scale)
