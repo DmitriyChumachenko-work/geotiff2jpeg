@@ -5,6 +5,7 @@ INPUT can be files or folders (all *.tif/*.tiff inside are converted).
 from __future__ import annotations
 
 import argparse
+import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -19,13 +20,31 @@ def _collect(inputs):
             yield p
 
 
+def _names(files):
+    """One output name per file; files with the same name in different folders get the folder name in front."""
+    used, names = set(), []
+    stems = [f.stem.lower() for f in files]
+    for f, stem in zip(files, stems):
+        base = name = f.stem if stems.count(stem) == 1 else f"{f.resolve().parent.name}_{f.stem}"
+        n = 2
+        while name.lower() in used:
+            name, n = f"{base}_{n}", n + 1
+        used.add(name.lower())
+        names.append(name)
+    return names
+
+
 def _one(args):
-    path, outdir, a = args
-    out = Path(outdir) / path.stem
-    done = [to_jpeg(path, out, a.bands, a.scale, a.quality, *a.stretch)]
-    if a.kmz:
-        done.append(to_kmz(path, out, a.bands, a.kmz_size, *a.stretch))
-    return path, done
+    path, name, outdir, a = args
+    out = Path(outdir) / name
+    done = []
+    try:
+        done.append(to_jpeg(path, out, a.bands, a.scale, a.quality, *a.stretch))
+        if a.kmz:
+            done.append(to_kmz(path, out, a.bands, a.kmz_size, *a.stretch))
+    except Exception as exc:  # report it and go on with the next file
+        return path, done, str(exc)
+    return path, done, None
 
 
 def main(argv=None) -> int:
@@ -41,18 +60,21 @@ def main(argv=None) -> int:
     p.add_argument("-j", "--jobs", type=int, default=1)
     a = p.parse_args(argv)
     Path(a.outdir).mkdir(parents=True, exist_ok=True)
-    files = list(_collect(a.inputs))
+    files = list(dict.fromkeys(_collect(a.inputs)))
     if not files:
         p.error("no GeoTIFF found")
-    jobs = [(f, a.outdir, a) for f in files]
+    jobs = [(f, name, a.outdir, a) for f, name in zip(files, _names(files))]
     if a.jobs > 1:
         with ProcessPoolExecutor(a.jobs) as ex:
             results = list(ex.map(_one, jobs))
     else:
         results = [_one(j) for j in jobs]
-    for src, outs in results:
-        print(src.name, "->", ", ".join(o.name for o in outs))
-    return 0
+    for src, outs, problem in results:
+        if outs:
+            print(src.name, "->", ", ".join(o.name for o in outs))
+        if problem:
+            print(f"[failed] {src}: {problem}", file=sys.stderr)
+    return 1 if any(problem for *_, problem in results) else 0
 
 
 if __name__ == "__main__":

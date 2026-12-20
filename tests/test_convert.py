@@ -59,3 +59,49 @@ def test_cli_folder(tif, tmp_path):
     out = tmp_path / "out"
     assert main([str(tif.parent), "-o", str(out), "--kmz", "--scale", "0.5"]) == 0
     assert (out / "scene.jpg").exists() and (out / "scene.jgw").exists() and (out / "scene.kmz").exists()
+
+
+def _tif(path, count=3, crs="EPSG:32642"):
+    import numpy as np
+    import rasterio
+    path.parent.mkdir(exist_ok=True)
+    with rasterio.open(path, "w", driver="GTiff", width=32, height=32, count=count, dtype="uint8", crs=crs,
+                       transform=rasterio.transform.from_origin(500000, 5600000, 10, 10)) as dst:
+        dst.write(np.random.default_rng(0).integers(1, 255, (count, 32, 32)).astype("uint8"))
+    return path
+
+
+def test_bands_are_checked(tmp_path):
+    import pytest
+    path = _tif(tmp_path / "a.tif")
+    for bands in ((4, 3, 2), (1, 2), (0, 1, 2)):
+        with pytest.raises(ValueError, match="choose 1 or 3 bands"):
+            to_jpeg(path, tmp_path / "a", bands=bands)
+        with pytest.raises(ValueError, match="choose 1 or 3 bands"):
+            to_kmz(path, tmp_path / "a", bands=bands)
+    assert to_jpeg(_tif(tmp_path / "grey.tif", count=1), tmp_path / "grey").exists()
+
+
+def test_kmz_name_and_crs(tmp_path):
+    import xml.etree.ElementTree as ET
+    import zipfile
+    import pytest
+    kmz = to_kmz(_tif(tmp_path / "a & b.tif"), tmp_path / "a & b")
+    ET.fromstring(zipfile.ZipFile(kmz).read("doc.kml"))
+    with pytest.raises(ValueError, match="no CRS"):
+        to_kmz(_tif(tmp_path / "n.tif", crs=None), tmp_path / "n")
+
+
+def test_old_prj_is_removed(tmp_path):
+    to_jpeg(_tif(tmp_path / "p.tif"), tmp_path / "p")
+    assert (tmp_path / "p.prj").exists()
+    to_jpeg(_tif(tmp_path / "p.tif", crs=None), tmp_path / "p")
+    assert not (tmp_path / "p.prj").exists()
+
+
+def test_cli_keeps_files_with_the_same_name_and_goes_on_after_an_error(tmp_path, capsys):
+    from geotiff2jpeg.cli import main
+    _tif(tmp_path / "in1" / "s.tif"), _tif(tmp_path / "in2" / "s.tif"), _tif(tmp_path / "in2" / "t.tif", crs=None)
+    code = main([str(tmp_path / "in1"), str(tmp_path / "in2"), "-o", str(tmp_path / "out"), "--kmz"])
+    assert code == 1 and "t.tif" in capsys.readouterr().err
+    assert {p.stem for p in (tmp_path / "out").glob("*.kmz")} == {"in1_s", "in2_s"}
