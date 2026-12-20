@@ -4,6 +4,7 @@ from __future__ import annotations
 import warnings
 import zipfile
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 import numpy as np
 import rasterio
@@ -33,6 +34,15 @@ def stretch(band: np.ndarray, nodata=None, low: float = 2, high: float = 98) -> 
     return out
 
 
+def _pick_bands(src, bands) -> list[int]:
+    bands = list(bands)
+    if bands == [1, 2, 3] and src.count < 3:  # the default on a one-band file means grey
+        return [1]
+    if len(bands) not in (1, 3) or not all(1 <= b <= src.count for b in bands):
+        raise ValueError(f"choose 1 or 3 bands between 1 and {src.count}, got {bands}")
+    return bands
+
+
 def _read_rgb(src, bands, scale: float):
     h, w = max(1, int(src.height * scale)), max(1, int(src.width * scale))
     data = src.read(bands, out_shape=(len(bands), h, w), resampling=Resampling.average)
@@ -54,7 +64,7 @@ def to_jpeg(src_path, out_path, bands=(1, 2, 3), scale: float = 1.0,
     """Write <out>.jpg plus <out>.jgw (world file) and <out>.prj, so GIS opens it in place."""
     out_path = Path(out_path).with_suffix(".jpg")
     with rasterio.open(src_path) as src:
-        bands = [b for b in bands if b <= src.count] or [1]
+        bands = _pick_bands(src, bands)
         data, transform = _read_rgb(src, bands, scale)
         rgb = np.stack([stretch(b, src.nodata, low, high) for b in data])
         if rgb.shape[0] == 1:
@@ -66,6 +76,8 @@ def to_jpeg(src_path, out_path, bands=(1, 2, 3), scale: float = 1.0,
         out_path.with_suffix(".jgw").write_text(_world_file(transform))
         if src.crs:
             out_path.with_suffix(".prj").write_text(CRS.from_user_input(src.crs.to_wkt()).to_wkt(version="WKT1_ESRI"))
+        else:
+            out_path.with_suffix(".prj").unlink(missing_ok=True)  # left over from an earlier run
         aux = out_path.with_name(out_path.name + ".aux.xml")
         if src.crs:  # GDAL/QGIS read the CRS from this side-car; ArcGIS reads .prj
             wkt = src.crs.to_wkt().replace("&", "&amp;").replace("<", "&lt;")
@@ -80,7 +92,9 @@ def to_kmz(src_path, out_path, bands=(1, 2, 3), max_size: int = 2048,
     """Reproject to WGS 84 and pack a JPEG ground overlay into a KMZ for Google Earth."""
     out_path = Path(out_path).with_suffix(".kmz")
     with rasterio.open(src_path) as src:
-        bands = [b for b in bands if b <= src.count] or [1]
+        bands = _pick_bands(src, bands)
+        if src.crs is None:
+            raise ValueError(f"{src_path} has no CRS, so it cannot be placed in a KMZ")
         dst_t, w, h = calculate_default_transform(src.crs, "EPSG:4326", src.width, src.height, *src.bounds)
         k = min(1.0, max_size / max(w, h))
         w2, h2 = max(1, int(w * k)), max(1, int(h * k))
@@ -98,7 +112,7 @@ def to_kmz(src_path, out_path, bands=(1, 2, 3), max_size: int = 2048,
         dst.write(np.stack(rgb))
     west, north = dst_t.c, dst_t.f
     east, south = west + dst_t.a * w2, north + dst_t.e * h2
-    name = Path(src_path).stem
+    name = escape(Path(src_path).stem)
     kml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2"><GroundOverlay>
 <name>{name}</name><Icon><href>overlay.jpg</href></Icon>

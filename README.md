@@ -52,6 +52,10 @@ The demo above (1200×1200 px, JPEG + KMZ) converts in under a second.
 
 ## Notes
 
+- `--bands` takes one band (grey) or three; a band that the file does not have is an error.
+- Files with the same name from different folders get the folder name in front.
+- A file that fails is reported and the rest of the batch goes on; the exit code is then 1.
+  KMZ needs a source CRS.
 - Downscaling uses average resampling, so previews stay smooth instead of aliased.
 - The world file stores the centre of the upper-left pixel, as the format requires; tests check
   it against the source GeoTIFF.
