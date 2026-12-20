@@ -19,29 +19,12 @@ def _collect(inputs):
             yield p
 
 
-def _out_names(files) -> dict:
-    """Output stem per input; same-named files from different folders get the folder added."""
-    stems = {}
-    for f in files:
-        stems.setdefault(f.stem.lower(), []).append(f)
-    names = {}
-    for group in stems.values():
-        for f in group:
-            names[f] = f.stem if len(group) == 1 else f"{f.parent.name}_{f.stem}"
-    if len(set(n.lower() for n in names.values())) < len(names):  # still clashing: number them
-        names = {f: f"{n}_{i}" for i, (f, n) in enumerate(names.items(), 1)}
-    return names
-
-
 def _one(args):
-    path, outdir, a, stem = args
-    out = Path(outdir) / stem
-    try:
-        done = [to_jpeg(path, out, a.bands, a.scale, a.quality, *a.stretch)]
-        if a.kmz:
-            done.append(to_kmz(path, out, a.bands, a.kmz_size, *a.stretch))
-    except Exception as e:  # one bad file should not stop a batch
-        return path, e
+    path, outdir, a = args
+    out = Path(outdir) / path.stem
+    done = [to_jpeg(path, out, a.bands, a.scale, a.quality, *a.stretch)]
+    if a.kmz:
+        done.append(to_kmz(path, out, a.bands, a.kmz_size, *a.stretch))
     return path, done
 
 
@@ -61,21 +44,15 @@ def main(argv=None) -> int:
     files = list(_collect(a.inputs))
     if not files:
         p.error("no GeoTIFF found")
-    names = _out_names(files)
-    jobs = [(f, a.outdir, a, names[f]) for f in files]
+    jobs = [(f, a.outdir, a) for f in files]
     if a.jobs > 1:
         with ProcessPoolExecutor(a.jobs) as ex:
             results = list(ex.map(_one, jobs))
     else:
         results = [_one(j) for j in jobs]
-    failed = 0
     for src, outs in results:
-        if isinstance(outs, Exception):
-            failed += 1
-            print(src.name, "-> ERROR:", outs)
-        else:
-            print(src.name, "->", ", ".join(o.name for o in outs))
-    return 1 if failed else 0
+        print(src.name, "->", ", ".join(o.name for o in outs))
+    return 0
 
 
 if __name__ == "__main__":
