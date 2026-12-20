@@ -40,6 +40,11 @@ geotiff2jpeg D:/scenes/ -o previews/ --scale 0.25 --kmz -j 4
 geotiff2jpeg stack.tif --bands 4 3 2 --stretch 1 99
 ```
 
+Notes: a JPEG holds 1 or 3 channels, so a 2-band file is written as grey (first band) and
+more than 3 requested bands are cut to the first three. Files with the same name in different
+folders get the folder name added (`day1_scene.jpg`). A file with no coordinate system still
+gets a JPEG but no KMZ, and one bad file is reported without stopping the batch.
+
 From Python:
 
 ```python
